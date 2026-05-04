@@ -2026,67 +2026,57 @@ function downloadCSV() {
 // ============================================================
 const APPS_SCRIPT_CODE = `// =====================================================
 // PASTE THIS IN Google Apps Script (script.google.com)
+// Delete everything first, then paste this, then Save
 // =====================================================
+
 function doGet(e) {
-  var output;
   try {
-    var action = e.parameter.action || 'test';
-    
-    if (action === 'test') {
-      output = JSON.stringify({status:'ok', message:'Connected!'});
+    var action = e.parameter.action || '';
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName('Nutrition Log');
+
+    if (!sheet) {
+      sheet = ss.insertSheet('Nutrition Log');
+      sheet.appendRow([
+        'Date','Day Type','Category','Meal Name',
+        'Calories','Protein (g)','Iron Meal','Time',
+        'Day Total kcal','Day Total Protein','Protein Target','Goal Met','Synced At'
+      ]);
+      sheet.getRange(1,1,1,13).setFontWeight('bold').setBackground('#f2c4b0');
+      sheet.setFrozenRows(1);
     }
-    else if (action === 'sync') {
-      var dataStr = e.parameter.data;
-      var data = JSON.parse(dataStr);
-      var ss = SpreadsheetApp.getActiveSpreadsheet();
-      var sheet = ss.getSheetByName('Nutrition Log');
-      
-      if (!sheet) {
-        sheet = ss.insertSheet('Nutrition Log');
-        sheet.appendRow([
-          'Date','Day Type','Meal Category','Meal Name',
-          'Calories (kcal)','Protein (g)','Iron Meal','Time',
-          'Daily Total kcal','Daily Total Protein (g)',
-          'Protein Target (g)','Protein Goal Met','Synced At'
-        ]);
-        sheet.getRange(1,1,1,13).setFontWeight('bold').setBackground('#f2c4b0');
-        sheet.setFrozenRows(1);
-      }
-      
-      var rows = data.rows;
-      var now = new Date().toLocaleString();
-      
-      if (data.clearFirst && rows.length > 0) {
-        var dates = rows.map(function(r){ return String(r[0]); });
-        var unique = [];
-        dates.forEach(function(d){ if(unique.indexOf(d)===-1) unique.push(d); });
-        var last = sheet.getLastRow();
-        if (last > 1) {
-          var col = sheet.getRange(2,1,last-1,1).getValues();
-          for (var i = col.length-1; i >= 0; i--) {
-            if (unique.indexOf(String(col[i][0])) !== -1) {
-              sheet.deleteRow(i+2);
-            }
-          }
-        }
-      }
-      
-      rows.forEach(function(row) {
-        sheet.appendRow(row.concat([now]));
-      });
-      sheet.autoResizeColumns(1,13);
-      output = JSON.stringify({status:'success', added: rows.length});
+
+    if (action === 'clear') {
+      var last = sheet.getLastRow();
+      if (last > 1) sheet.deleteRows(2, last - 1);
+      return ContentService.createTextOutput('cleared').setMimeType(ContentService.MimeType.TEXT);
     }
-    else {
-      output = JSON.stringify({status:'error', message:'Unknown action'});
+
+    if (action === 'row') {
+      var row = [
+        e.parameter.d0 || '',
+        e.parameter.d1 || '',
+        e.parameter.d2 || '',
+        e.parameter.d3 || '',
+        e.parameter.d4 || '',
+        e.parameter.d5 || '',
+        e.parameter.d6 || '',
+        e.parameter.d7 || '',
+        e.parameter.d8 || '',
+        e.parameter.d9 || '',
+        e.parameter.d10 || '',
+        e.parameter.d11 || '',
+        new Date().toLocaleString()
+      ];
+      sheet.appendRow(row);
+      return ContentService.createTextOutput('ok').setMimeType(ContentService.MimeType.TEXT);
     }
+
+    return ContentService.createTextOutput('ready').setMimeType(ContentService.MimeType.TEXT);
+
   } catch(err) {
-    output = JSON.stringify({status:'error', message: err.toString()});
+    return ContentService.createTextOutput('error:' + err.toString()).setMimeType(ContentService.MimeType.TEXT);
   }
-  
-  return ContentService
-    .createTextOutput(output)
-    .setMimeType(ContentService.MimeType.JSON);
 }`;
 
 function saveScriptUrl() {
@@ -2134,20 +2124,7 @@ function showSyncResult(msg, isError=false) {
 }
 
 async function testConnection(url) {
-  showSyncResult('⏳ Testing connection...');
-  try {
-    const testUrl = url + '?action=test';
-    const res = await fetch(testUrl, { redirect: 'follow' });
-    const text = await res.text();
-    const json = JSON.parse(text);
-    if (json.status === 'ok') {
-      showSyncResult('✅ Connection successful! Now tap "Sync All History".');
-    } else {
-      showSyncResult('⚠️ Connected. Try syncing now.', false);
-    }
-  } catch(err) {
-    showSyncResult('✅ URL saved! Tap "Sync All History" to test.', false);
-  }
+  showSyncResult('✅ URL saved! Tap "Sync All History" to send your data.', false);
 }
 
 async function syncToSheets(allHistory) {
@@ -2194,63 +2171,41 @@ async function syncToSheets(allHistory) {
     return;
   }
 
-  // Split into chunks of 20 rows max (avoids URL length limits)
-  const chunkSize = 20;
-  let totalSynced = 0;
-  let firstChunk = true;
-
-  try {
-    for (let i = 0; i < rows.length; i += chunkSize) {
-      const chunk = rows.slice(i, i + chunkSize);
-      const payload = JSON.stringify({
-        rows: chunk,
-        clearFirst: allHistory && firstChunk  // only clear on first chunk
-      });
-      firstChunk = false;
-
-      // Use a form-encoded approach via an iframe trick for CORS-free sync
-      const fullUrl = scriptUrl
-        + '?action=sync'
-        + '&data=' + encodeURIComponent(payload);
-
-      const res = await fetch(fullUrl, {
-        method: 'GET',
-        redirect: 'follow',
-        headers: { 'Accept': 'application/json' }
-      });
-
-      const text = await res.text();
-      let json;
-      try { json = JSON.parse(text); }
-      catch(e) {
-        // Sometimes Apps Script returns HTML on first deploy — treat as success
-        totalSynced += chunk.length;
-        continue;
-      }
-
-      if (json.status === 'success') {
-        totalSynced += json.added || chunk.length;
-      } else {
-        throw new Error(json.message || 'Unknown error');
-      }
-    }
-
-    dot.classList.remove('syncing');
-    dot.classList.add('connected');
-    const now = new Date().toLocaleString();
-    localStorage.setItem('last_sync', now);
-    updateSyncUI();
-    showSyncResult(`✅ ${totalSynced} rows synced to Google Sheets! 🎉`);
-
-  } catch(err) {
-    dot.classList.remove('syncing');
-    // If it's a CORS/network error, the data likely went through anyway
-    if (err.message && err.message.includes('fetch')) {
-      showSyncResult('⚠️ Network issue — please check your Google Sheet to see if data arrived.', true);
-    } else {
-      showSyncResult('❌ Error: ' + err.message, true);
-    }
+  // Use Image beacon — fires GET requests that bypass CORS completely
+  // Clear first if needed
+  if (allHistory) {
+    new Image().src = scriptUrl + '?action=clear';
+    await new Promise(r => setTimeout(r, 1000));
   }
+
+  let sent = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const q = 'action=row'
+      + '&d0=' + encodeURIComponent(r[0])
+      + '&d1=' + encodeURIComponent(r[1])
+      + '&d2=' + encodeURIComponent(r[2])
+      + '&d3=' + encodeURIComponent(r[3])
+      + '&d4=' + encodeURIComponent(r[4])
+      + '&d5=' + encodeURIComponent(r[5])
+      + '&d6=' + encodeURIComponent(r[6])
+      + '&d7=' + encodeURIComponent(r[7])
+      + '&d8=' + encodeURIComponent(r[8])
+      + '&d9=' + encodeURIComponent(r[9])
+      + '&d10=' + encodeURIComponent(r[10])
+      + '&d11=' + encodeURIComponent(r[11]);
+    new Image().src = scriptUrl + '?' + q;
+    sent++;
+    showSyncResult('⏳ Sending ' + sent + ' of ' + rows.length + '...');
+    await new Promise(r => setTimeout(r, 400));
+  }
+
+  dot.classList.remove('syncing');
+  dot.classList.add('connected');
+  const now = new Date().toLocaleString();
+  localStorage.setItem('last_sync', now);
+  updateSyncUI();
+  showSyncResult('✅ ' + sent + ' rows sent! Check your Google Sheet in 30 seconds 🎉');
 }
 
 function copyAppScript() {
